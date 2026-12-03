@@ -1,0 +1,38 @@
+name: Origin certificate
+
+# Cloudflare terminates TLS for visitors, so CI, the browser suite and
+# `npm run headers` all look at what the *edge* serves. None of them can see the
+# certificate GitHub Pages holds for the custom domain, and when that expires,
+# Cloudflare in "Full (strict)" mode refuses it and every visitor gets a 526.
+# This connects to the Pages addresses directly and reads it.
+#
+# Deliberately not part of ci.yml. That workflow gates deploys, and a
+# certificate GitHub has failed to renew is no reason to stop shipping -- least
+# of all the fix.
+#
+# Runs on the default branch only (GitHub's rule for schedules), and GitHub
+# switches scheduled workflows off after 60 days without repository activity.
+# A failed run notifies the repository owner by default; no secret is needed.
+
+on:
+  schedule:
+    # Weekly. Certificates last 90 days and the check fails under 21, so a
+    # missed renewal is caught with weeks to spare; daily would buy nothing.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Read the certificate GitHub Pages holds for the custom domain
+        run: node tools/check-origin-cert.mjs

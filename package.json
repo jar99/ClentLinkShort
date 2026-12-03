@@ -79,6 +79,7 @@
     "perf": "node tools/build.mjs && node tools/perf.mjs dist",
     "og": "node tools/make-og.mjs",
     "headers": "node tools/check-headers.mjs",
+    "cert": "node tools/check-origin-cert.mjs",
     "coverage": "node tools/coverage.mjs",
     "coverage:sweep": "node tools/coverage.mjs --sweep",
     "types": "tsc --noEmit"

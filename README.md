@@ -16,7 +16,7 @@ The payload sits in the fragment, which browsers don't send to servers. No serve
 sees where anyone is going.
 
 ```sh
-npm test              # 174 tests, no dependencies
+npm test              # 184 tests, no dependencies
 npm run dev           # serve src/ as real ES modules
 npm run build         # one self-contained file in dist/
 npm run corpus:get    # fetch the corpus (a release asset, not committed)
@@ -651,7 +651,7 @@ src/index.html    the page
 src/app.js        the two views: link maker and redirector
 src/style.css
 
-test/             174 tests on node:test
+test/             184 tests on node:test
   bits            bit stream round-trips at every width
   codec           encoding, edge cases, mode and token selection
   schemes         the scheme table, reserved indices, escape hatch
@@ -670,6 +670,7 @@ test/             174 tests on node:test
   realworld       links in the shapes people actually paste
   optimality      brute-force check that no smaller encoding existed
   contrast        every text colour against WCAG AA, both themes
+  origin-cert     judging the certificate GitHub holds for the custom domain
   i18n            catalogue parity, placeholders, and that no key is missing
   minify          that the minified library computes what the source computes
   readme          this file's quoted numbers against corpus/stats.json
@@ -677,7 +678,8 @@ test/             174 tests on node:test
 tools/            fetch-corpus, sources, corpus, validate-corpus, coverage,
                   optimality, mine-text, mine-host, mine-header,
                   mine-templates, mine-stamp, bundle, minify, build, serve,
-                  browser-test, perf, make-og, check-headers
+                  browser-test, perf, make-og, check-headers,
+                  check-origin-cert, origin-cert
 ```
 
 Mining reads millions of URLs to emit a few kilobytes of table, so the miners
@@ -770,6 +772,8 @@ silently break the page:
 
 1. **SSL/TLS mode: Full (strict)** — or Full if GitHub hasn't issued the
    domain certificate yet. *Flexible* causes redirect loops with GitHub Pages.
+   Strict is the right setting and also the one that surfaces a lapsed origin
+   certificate as a 526; see below.
 2. **Anything that rewrites HTML must stay off**: Rocket Loader, Email
    Obfuscation, Mirage, AI Labyrinth, and any minification/injection app.
    AI Labyrinth is the quiet one — it inserts a hidden `rel="nofollow"` anchor
@@ -875,6 +879,75 @@ requests" is only true of the page:
   the build produces, under a `# END Cloudflare Managed Content` marker. The site's own
   directives survive underneath it, so `dist/robots.txt` and the served file are not
   byte-identical and are not meant to be. It is under Settings → Manage robots.txt.
+
+### When the site returns a 526
+
+A **526** is Cloudflare's own "Invalid SSL certificate" page, and it is about the
+*other* leg of the connection. Cloudflare's certificate for visitors is fine; what
+it rejected is the certificate **GitHub Pages holds for the custom domain**, on the
+hop from Cloudflare to GitHub. Under *Full (strict)* that is the mode working —
+it is refusing a certificate that really is bad — so the answer is to fix the
+certificate, not to loosen the mode.
+
+It slips past every other check here, because the headers, the deploy and the
+browser suite all look at what the edge serves. It is also unforgiving: with HSTS
+at a year and `includeSubDomains`, a browser that has seen the site treats any
+certificate fault as a hard stop with no click-through.
+
+**Why it happens.** Pages certificates are Let's Encrypt and last 90 days, and
+GitHub renews them itself. Renewal needs GitHub to see the domain pointing at
+GitHub, and a **proxied (orange-cloud) Cloudflare record shows GitHub
+Cloudflare's addresses instead** — which is the commonly reported reason renewal
+fails here. The certificate then lapses at about the 90-day mark, or the default
+`*.github.io` certificate is served in its place.
+
+**Confirm it** by asking GitHub's servers directly, bypassing Cloudflare:
+
+```sh
+curl -svI --resolve nul.im:443:185.199.108.153 https://nul.im/ 2>&1 \
+  | grep -E "subject:|issuer:|expire date|SSL certificate verify"
+```
+
+```powershell
+curl.exe -svI --resolve nul.im:443:185.199.108.153 https://nul.im/ 2>&1 |
+  Select-String "subject:|issuer:|expire date|SSL certificate verify"
+```
+
+An `expire date` in the past means it lapsed; `subject: CN=*.github.io` means none
+was ever issued for the domain. Either way, that is the cause. Anything else — a
+valid, in-date `CN=nul.im` — means the fault is elsewhere (the SSL mode or a rule).
+
+**Fix it**, in this order:
+
+1. *Stopgap.* Cloudflare → SSL/TLS → Overview → **Full** (not strict). The site
+   comes back within a minute because Cloudflare stops validating the origin
+   certificate. This is a deliberate, temporary downgrade of the Cloudflare →
+   GitHub leg; revert it at the end.
+2. Set the `nul.im` DNS record to **DNS only** (grey cloud), so GitHub can see its
+   own addresses. While it is, GitHub serves the site directly: the Cloudflare
+   headers are absent for the duration.
+3. Repository → Settings → Pages: **clear the custom domain, save, and add it
+   back.** That restarts certificate provisioning. It can take up to 24 hours,
+   and a single attempt does not always break the loop — repeat it if the DNS
+   check stays red.
+4. Tick **Enforce HTTPS** once it becomes available.
+5. Put the Cloudflare record back to **proxied** and SSL mode back to **Full
+   (strict)**, then run `npm run headers` and expect 6/6.
+
+**Catch the next one early.** `npm run cert` does exactly what the confirm step
+does, for all four Pages addresses, and judges what it finds: it fails if the
+certificate is expired, is not for this host, or has **under 21 days** left —
+GitHub renews at roughly 30, so anything less means a renewal was missed. A weekly
+workflow (`.github/workflows/cert-check.yml`) runs it and a failing run emails the
+repository owner, so the next lapse arrives as a notification with weeks in hand
+rather than as an outage. It is deliberately not part of CI, which gates deploys:
+a certificate GitHub failed to renew is no reason to stop shipping the fix.
+
+Run it from a network that reaches the internet directly. Behind a TLS-inspecting
+proxy the certificate it reads is the proxy's — valid, in date and for the right
+name — so every check would pass while looking at nothing about GitHub. It
+recognises that by the issuer, sets those certificates aside, and exits `2`
+("could not judge") rather than reporting a clean bill of health.
 
 ### Analytics without tracking
 
